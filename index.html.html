@@ -192,6 +192,22 @@
         </div>
         <input id="photoInput" type="file" accept="image/*" class="hidden">
         <input id="cameraFallbackInput" type="file" accept="image/*" capture="user" class="hidden">
+
+        <!-- Selezione rapida personaggi predefiniti -->
+        <div class="grid grid-cols-3 gap-2">
+          <button type="button" data-preset="santa" class="preset-btn bg-white/15 hover:bg-white/25 border-2 border-yellow-400 rounded-xl py-1.5 px-1 text-xs font-semibold transition flex flex-col items-center">
+            <span class="text-lg">🎅</span>
+            <span>Babbo</span>
+          </button>
+          <button type="button" data-preset="elf" class="preset-btn bg-white/10 hover:bg-white/25 border-2 border-transparent rounded-xl py-1.5 px-1 text-xs font-semibold transition flex flex-col items-center">
+            <span class="text-lg">🧝</span>
+            <span>Elfo</span>
+          </button>
+          <button type="button" data-preset="reindeer" class="preset-btn bg-white/10 hover:bg-white/25 border-2 border-transparent rounded-xl py-1.5 px-1 text-xs font-semibold transition flex flex-col items-center">
+            <span class="text-lg">🦌</span>
+            <span>Renna</span>
+          </button>
+        </div>
       </div>
 
       <!-- Pulsante GIOCA ORA -->
@@ -311,13 +327,11 @@
         </button>
       </div>
 
-      <!-- Conferma interna reset protetta da PIN (senza confirm/alert) -->
+      <!-- Conferma interna reset (senza confirm/alert) -->
       <div id="confirmResetBox" class="hidden mt-3 p-3 rounded-2xl bg-red-950/90 border-2 border-red-400 text-center">
         <p class="text-xs text-white font-semibold mb-2">
-          Inserisci il PIN per azzerare tutti i punteggi della classifica globale:
+          Vuoi davvero cancellare tutti i punteggi della classifica globale?
         </p>
-        <input id="resetPinInput" type="password" inputmode="numeric" maxlength="6" placeholder="PIN (es. 2512)" class="w-full max-w-[160px] mx-auto mb-2.5 block text-center rounded-xl bg-black/45 border-2 border-red-300/70 focus:border-yellow-300 focus:outline-none px-3 py-1.5 text-sm text-white placeholder-white/50 font-bold tracking-widest">
-        <p id="resetPinError" class="hidden text-[11px] text-amber-300 font-semibold mb-2">PIN errato! Riprova.</p>
         <div class="flex gap-2 justify-center">
           <button id="confirmResetYesBtn" type="button" class="bg-red-600 hover:bg-red-500 text-white font-bold text-xs px-4 py-2 rounded-xl">
             Sì, azzera
@@ -344,8 +358,6 @@
         </div>
       </div>
 
-      <p id="cameraStatus" role="status" class="text-xs text-emerald-200 mb-2"></p>
-      <button id="nativeCameraBtn" type="button" class="hidden mb-3 text-sm text-yellow-300 underline">Apri la fotocamera del dispositivo</button>
       <div class="grid grid-cols-2 gap-2">
         <button id="cancelCameraBtn" type="button" class="btn-christmas bg-slate-600 hover:bg-slate-500 text-white font-bold py-2.5 rounded-2xl border border-slate-300 text-sm">
           Annulla
@@ -360,12 +372,16 @@
   <!-- Toast di notifica -->
   <div id="toastMsg" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-yellow-200 border-2 border-yellow-400 text-xs sm:text-sm font-semibold px-4 py-2 rounded-full shadow-xl"></div>
 
-  <!-- Logica Gioco + Classifica Globale Netlify -->
+  <!-- Firebase + Logica Gioco (Modulo ES) -->
   <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
     /**
      * ========================================================================
      * SUPER NATALE BROS - LA SFIDA DEL MENÙ!
-     * Endless Runner / Platform 2D con Classifica Condivisa su Netlify Blobs
+     * Endless Runner / Platform 2D con Classifica Condivisa in Tempo Reale
      * ========================================================================
      */
 
@@ -419,19 +435,29 @@
     const requestResetBtn = document.getElementById('requestResetBtn');
     const confirmResetYesBtn = document.getElementById('confirmResetYesBtn');
     const confirmResetNoBtn = document.getElementById('confirmResetNoBtn');
-    const resetPinInput = document.getElementById('resetPinInput');
-    const resetPinError = document.getElementById('resetPinError');
     const muteBtnStart = document.getElementById('muteBtnStart');
     const muteBtnHud = document.getElementById('muteBtnHud');
-    // --- CONFIGURAZIONE CLASSIFICA GLOBALE NETLIFY ---
-    const LEADERBOARD_API_URL = '/.netlify/functions/leaderboard';
-    const LOCAL_BACKUP_KEY = 'super_natale_bros_leaderboard_v1';
-    const isPreviewOrLocalFile = window.location.protocol === 'blob:' || window.location.protocol === 'file:';
+    const presetButtons = document.querySelectorAll('.preset-btn');
 
+    // --- TOAST NOTIFICA ---
+    let toastTimer = null;
+    function showToast(text) {
+      toastMsg.textContent = text;
+      toastMsg.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastMsg.classList.add('hidden');
+      }, 2800);
+    }
+
+    // --- CONFIGURAZIONE FIREBASE (Classifica Condivisa in Tempo Reale) ---
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'super-natale-bros';
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let unsubscribeLeaderboard = null;
     let leaderboardEntries = [];
     let lastSavedEntryId = null;
-    let isRemoteAvailable = !isPreviewOrLocalFile;
-    let pollTimer = null;
 
     function normalizePlayerKey(name) {
       const cleaned = String(name || 'Ospite Natalizio')
@@ -454,187 +480,119 @@
       return '🎅';
     }
 
-    function sortAndDedupeEntries(list) {
-      const bestByPlayer = new Map();
-      (Array.isArray(list) ? list : []).forEach((item) => {
-        if (!item) return;
-        const key = normalizePlayerKey(item.playerKey || item.name);
-        const scoreNum = Number(item.score || 0);
-        const existing = bestByPlayer.get(key);
-        if (!existing || scoreNum > Number(existing.score || 0)) {
-          bestByPlayer.set(key, {
-            id: key,
-            playerKey: key,
-            name: String(item.name || 'Ospite Natalizio').slice(0, 20),
-            score: scoreNum,
-            avatar: item.avatar || '🎅',
-            updatedAt: item.updatedAt || Date.now()
-          });
+    async function initFirebaseAndAuth() {
+      try {
+        if (typeof __firebase_config === 'undefined') {
+          startLeaderboardList.innerHTML = '<div class="text-amber-200/80 text-center py-2">Classifica online non configurata in questo ambiente.</div>';
+          return;
         }
-      });
-      return Array.from(bestByPlayer.values())
-        .sort((a, b) => (b.score || 0) - (a.score || 0));
-    }
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
 
-    function loadLocalBackup() {
-      try {
-        const raw = localStorage.getItem(LOCAL_BACKUP_KEY);
-        return raw ? sortAndDedupeEntries(JSON.parse(raw)) : [];
-      } catch (e) {
-        return [];
-      }
-    }
-
-    function saveLocalBackup(entries) {
-      try {
-        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(entries));
-      } catch (e) {}
-    }
-
-    function applyLeaderboardData(entries) {
-      leaderboardEntries = sortAndDedupeEntries(entries);
-      saveLocalBackup(leaderboardEntries);
-      const topScore = leaderboardEntries.length > 0 ? (leaderboardEntries[0].score || 0) : 0;
-      if (topScore > bestScore) {
-        bestScore = topScore;
-      }
-      updateBestScoreUI();
-      renderAllLeaderboards();
-    }
-
-    async function fetchLeaderboardFromServer() {
-      if (isPreviewOrLocalFile) {
-        isRemoteAvailable = false;
-        const backup = loadLocalBackup();
-        if (backup.length > 0) {
-          applyLeaderboardData(backup);
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
         } else {
-          startLeaderboardList.innerHTML = '<div class="text-amber-200/90 text-center py-2">Classifica globale attiva quando pubblicato su Netlify.</div>';
+          await signInAnonymously(auth);
         }
-        return;
-      }
-
-      try {
-        const res = await fetch(`${LEADERBOARD_API_URL}?t=${Date.now()}`, {
-          method: 'GET',
-          headers: { 'Accept': 'application/json' },
-          cache: 'no-store'
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        isRemoteAvailable = true;
-        applyLeaderboardData(data.entries || []);
+        currentUser = auth.currentUser;
+        subscribeToLeaderboard();
       } catch (err) {
-        console.warn('Classifica Netlify momentaneamente non raggiungibile:', err);
-        isRemoteAvailable = false;
-        const backup = loadLocalBackup();
-        if (backup.length > 0) {
-          applyLeaderboardData(backup);
-        } else {
-          startLeaderboardList.innerHTML = '<div class="text-amber-200/90 text-center py-2">Classifica globale in attesa di connessione al database Netlify.</div>';
-        }
+        console.error('Errore init Firebase:', err);
+        startLeaderboardList.innerHTML = '<div class="text-amber-200/80 text-center py-2">Connessione classifica non disponibile.</div>';
       }
     }
 
-    function initNetlifyLeaderboard() {
-      fetchLeaderboardFromServer();
-      if (pollTimer) clearInterval(pollTimer);
-      // Aggiornamento automatico ogni 10 secondi solo su hosting reale
-      if (!isPreviewOrLocalFile) {
-        pollTimer = setInterval(fetchLeaderboardFromServer, 10000);
+    function subscribeToLeaderboard() {
+      if (!db || !currentUser) return;
+      if (unsubscribeLeaderboard) {
+        unsubscribeLeaderboard();
+        unsubscribeLeaderboard = null;
       }
+
+      const scoresRef = collection(db, 'artifacts', appId, 'public', 'data', 'leaderboard');
+      unsubscribeLeaderboard = onSnapshot(
+        scoresRef,
+        (snapshot) => {
+          // Mappa per garantire un solo record (il migliore) per ciascun nome normalizzato
+          const bestByPlayer = new Map();
+          snapshot.forEach((d) => {
+            const data = { id: d.id, ...d.data() };
+            const key = normalizePlayerKey(data.playerKey || data.name);
+            const existing = bestByPlayer.get(key);
+            if (!existing || (data.score || 0) > (existing.score || 0)) {
+              bestByPlayer.set(key, { ...data, playerKey: key });
+            }
+          });
+
+          leaderboardEntries = Array.from(bestByPlayer.values())
+            .sort((a, b) => (b.score || 0) - (a.score || 0));
+
+          const topScore = leaderboardEntries.length > 0 ? (leaderboardEntries[0].score || 0) : 0;
+          if (topScore > bestScore) {
+            bestScore = topScore;
+          }
+          updateBestScoreUI();
+          renderAllLeaderboards();
+        },
+        (error) => {
+          console.error('Errore lettura classifica:', error);
+        }
+      );
     }
 
     async function saveScoreToLeaderboard(finalVal) {
-      const playerName = getCurrentPlayerName();
-      const playerKey = normalizePlayerKey(playerName);
-      const avatarEmoji = getCurrentAvatarEmoji();
-      lastSavedEntryId = playerKey;
-
-      const payload = {
-        name: playerName,
-        playerKey: playerKey,
-        score: finalVal,
-        avatar: avatarEmoji
-      };
-
-      if (isPreviewOrLocalFile) {
-        isRemoteAvailable = false;
-        const current = loadLocalBackup();
-        const existing = current.find((e) => e.playerKey === playerKey);
-        if (!existing || finalVal > existing.score) {
-          applyLeaderboardData([...current, { ...payload, id: playerKey, updatedAt: Date.now() }]);
-          rankGapBanner.textContent = `Anteprima locale: record di ${finalVal} punti salvato nel browser.`;
-        } else {
-          applyLeaderboardData(current);
-          rankGapBanner.textContent = `Anteprima locale: il tuo miglior punteggio resta ${existing.score} punti.`;
-        }
+      if (!db || !currentUser) {
+        rankGapBanner.textContent = 'Punteggio registrato in locale (classifica online non disponibile).';
         return;
       }
-
       try {
-        const res = await fetch(LEADERBOARD_API_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        isRemoteAvailable = true;
-        applyLeaderboardData(data.entries || []);
+        const playerName = getCurrentPlayerName();
+        const playerKey = normalizePlayerKey(playerName);
+        const avatarEmoji = getCurrentAvatarEmoji();
 
-        if (data.updated) {
+        // Controlla se esiste già un record migliore per questo partecipante
+        const existingEntry = leaderboardEntries.find((e) => normalizePlayerKey(e.playerKey || e.name) === playerKey);
+        const previousBest = existingEntry ? (existingEntry.score || 0) : -1;
+
+        lastSavedEntryId = playerKey;
+
+        if (finalVal > previousBest) {
+          const entryDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaderboard', playerKey);
+          await setDoc(entryDocRef, {
+            name: playerName,
+            playerKey: playerKey,
+            score: finalVal,
+            avatar: avatarEmoji,
+            userId: currentUser.uid,
+            updatedAt: Date.now()
+          });
           showToast(`Nuovo record personale salvato: ${finalVal} punti! 🎉`);
         } else {
-          const entry = leaderboardEntries.find((e) => e.playerKey === playerKey);
-          const prev = entry ? entry.score : finalVal;
-          rankGapBanner.textContent = `Il tuo miglior punteggio in classifica resta ${prev} punti.`;
+          rankGapBanner.textContent = `Il tuo miglior punteggio in classifica resta ${previousBest} punti.`;
         }
       } catch (err) {
-        console.error('Errore salvataggio punteggio su Netlify:', err);
-        isRemoteAvailable = false;
-        // Fallback silenzioso sul backup del dispositivo
-        const current = loadLocalBackup();
-        const existing = current.find((e) => e.playerKey === playerKey);
-        if (!existing || finalVal > existing.score) {
-          applyLeaderboardData([...current, { ...payload, id: playerKey, updatedAt: Date.now() }]);
-        }
-        rankGapBanner.textContent = 'Connessione al database Netlify non riuscita: riprova tra poco per aggiornare la classifica globale.';
+        console.error('Errore salvataggio punteggio:', err);
+        rankGapBanner.textContent = 'Impossibile salvare il punteggio online.';
       }
     }
 
     async function resetCurrentTableLeaderboard() {
-      const enteredPin = (resetPinInput.value || '').trim();
-      if (!/^0{6}$/.test(enteredPin)) {
-        resetPinError.classList.remove('hidden');
-        resetPinInput.focus();
-        return;
-      }
-      resetPinError.classList.add('hidden');
-
+      if (!db || !currentUser) return;
       try {
-        let data = { entries: [] };
-        if (!isPreviewOrLocalFile) {
-          const res = await fetch(LEADERBOARD_API_URL, {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pin: enteredPin })
-          });
-          // Questo sito statico può essere pubblicato senza la funzione della classifica.
-          if (res.status !== 404) {
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            data = await res.json();
-          }
+        const toDelete = [...leaderboardEntries];
+        for (const entry of toDelete) {
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'leaderboard', entry.id));
         }
         lastSavedEntryId = null;
         bestScore = 0;
-        applyLeaderboardData(data.entries || []);
-        resetPinInput.value = '';
+        updateBestScoreUI();
         confirmResetBox.classList.add('hidden');
         showToast('Classifica azzerata! Pronti per una nuova manche!');
       } catch (err) {
         console.error('Errore reset classifica:', err);
-        showToast('PIN non valido o errore di connessione al database Netlify.');
+        showToast('Errore durante il reset della classifica.');
       }
     }
 
@@ -704,32 +662,12 @@
       leaderboardModal.classList.add('hidden');
     });
     requestResetBtn.addEventListener('click', () => {
-      resetPinInput.value = '';
-      resetPinError.classList.add('hidden');
       confirmResetBox.classList.remove('hidden');
-      setTimeout(() => resetPinInput.focus(), 50);
-    });
-    confirmResetNoBtn.addEventListener('click', () => {
-      resetPinInput.value = '';
-      resetPinError.classList.add('hidden');
-      confirmResetBox.classList.add('hidden');
-    });
-    confirmResetYesBtn.addEventListener('click', resetCurrentTableLeaderboard);
-    resetPinInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') resetCurrentTableLeaderboard();
     });
     confirmResetNoBtn.addEventListener('click', () => {
       confirmResetBox.classList.add('hidden');
     });
     confirmResetYesBtn.addEventListener('click', resetCurrentTableLeaderboard);
-
-    let toastTimer;
-    function showToast(message) {
-      clearTimeout(toastTimer);
-      toastMsg.textContent = message;
-      toastMsg.classList.remove('hidden');
-      toastTimer = setTimeout(() => toastMsg.classList.add('hidden'), 3000);
-    }
 
     // Condivisione sfida su WhatsApp e copia negli appunti
     function getChallengeMessage() {
@@ -771,7 +709,7 @@
     let score = 0;
     let distanceAccumulator = 0;
     let gameSpeed = 320; // pixel al secondo
-    let maxSpeed = 620;
+    let maxSpeed = 760;
     let lastTime = 0;
     let elapsedTime = 0;
 
@@ -1059,6 +997,7 @@
       customPhotoImg = img;
       avatarMode = 'photo';
       selectedCharLabel.textContent = 'Personaggio: La tua faccia! 🌟';
+      presetButtons.forEach((b) => b.classList.remove('border-yellow-400', 'bg-white/25'));
       updateAvatarPreviews();
     }
 
@@ -1081,68 +1020,38 @@
       cameraVideo.srcObject = null;
     }
 
-    const cameraStatus = document.getElementById('cameraStatus');
-    const nativeCameraBtn = document.getElementById('nativeCameraBtn');
-    let cameraRequest = 0;
-
-    function closeCameraModal() {
-      cameraRequest++;
-      stopCameraStream();
-      cameraModal.classList.add('hidden');
-    }
-
     async function openCameraModal() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        cameraFallbackInput.click();
-        return;
-      }
-
-      const request = ++cameraRequest;
-      capturePhotoBtn.disabled = true;
-      nativeCameraBtn.classList.add('hidden');
-      cameraStatus.textContent = 'Consenti l’accesso alla fotocamera per scattare.';
-      cameraModal.classList.remove('hidden');
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
-          audio: false
-        });
-        if (request !== cameraRequest) {
-          stream.getTracks().forEach((track) => track.stop());
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          activeCameraStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
+          cameraVideo.srcObject = activeCameraStream;
+          cameraModal.classList.remove('hidden');
           return;
+        } catch (err) {
+          console.warn('Fotocamera in-app non disponibile o negata, uso fallback nativo:', err);
         }
-        activeCameraStream = stream;
-        cameraVideo.srcObject = stream;
-        await cameraVideo.play();
-        if (request !== cameraRequest) return;
-        cameraStatus.textContent = '';
-        capturePhotoBtn.disabled = false;
-      } catch {
-        if (request !== cameraRequest) return;
-        stopCameraStream();
-        cameraStatus.textContent = 'La fotocamera in questa pagina non è disponibile.';
-        nativeCameraBtn.classList.remove('hidden');
       }
-    }
-
-    nativeCameraBtn.addEventListener('click', () => {
-      closeCameraModal();
+      // Fallback automatico su fotocamera nativa mobile
       cameraFallbackInput.click();
-    });
+    }
 
     photoInput.addEventListener('change', (e) => {
       loadImageFile(e.target.files && e.target.files[0]);
     });
 
     cameraFallbackInput.addEventListener('change', (e) => {
-      loadImageFile(e.target.files?.[0]);
-      e.target.value = '';
+      loadImageFile(e.target.files && e.target.files[0]);
     });
 
     takePhotoBtn.addEventListener('click', openCameraModal);
 
-    cancelCameraBtn.addEventListener('click', closeCameraModal);
+    cancelCameraBtn.addEventListener('click', () => {
+      stopCameraStream();
+      cameraModal.classList.add('hidden');
+    });
 
     capturePhotoBtn.addEventListener('click', () => {
       if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) return;
@@ -1166,7 +1075,30 @@
       };
       img.src = snapCanvas.toDataURL('image/png');
 
-      closeCameraModal();
+      stopCameraStream();
+      cameraModal.classList.add('hidden');
+    });
+
+    // --- GESTIONE PULSANTI PERSONAGGIO PREDEFINITO ---
+    presetButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        presetType = btn.dataset.preset;
+        avatarMode = 'preset';
+        presetButtons.forEach(b => {
+          b.classList.remove('border-yellow-400', 'bg-white/25');
+          b.classList.add('border-transparent', 'bg-white/10');
+        });
+        btn.classList.remove('border-transparent', 'bg-white/10');
+        btn.classList.add('border-yellow-400', 'bg-white/25');
+
+        const labels = {
+          santa: 'Personaggio: Babbo Natale 🎅',
+          elf: 'Personaggio: Elfo Birichino 🧝',
+          reindeer: 'Personaggio: Renna Rudolph 🦌'
+        };
+        selectedCharLabel.textContent = labels[presetType];
+        updateAvatarPreviews();
+      });
     });
 
     // --- LOGICA DI SALTO ---
@@ -1341,7 +1273,14 @@
     }
 
     function spawnBonus() {
-      const item = { name: 'Moneta', points: 10 };
+      const items = [
+        { emoji: '🍰', name: 'Panettone', points: 15 },
+        { emoji: '🍞', name: 'Pandoro', points: 15 },
+        { emoji: '🥂', name: 'Spumante', points: 20 },
+        { emoji: '⭐', name: 'Stella', points: 25 },
+        { emoji: '🪙', name: 'Moneta', points: 10 }
+      ];
+      const item = items[Math.floor(Math.random() * items.length)];
       const elevation = 36 + Math.random() * 145; // altezza da terra raggiungibile col salto/doppio salto
 
       bonuses.push({
@@ -1597,60 +1536,20 @@
     }
 
     function drawBonus(b) {
-      const radius = 25;
-      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 6 + b.phase);
-      const glowRadius = 44 + pulse * 6;
-
       ctx.save();
-      ctx.translate(b.x, b.y);
-
-      // Alone dorato pulsante
-      const glow = ctx.createRadialGradient(0, 0, radius * 0.8, 0, 0, glowRadius);
-      glow.addColorStop(0, 'rgba(253, 224, 71, 0.85)');
-      glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+      // Alone dorato
+      const glow = ctx.createRadialGradient(b.x, b.y, 4, b.x, b.y, 26);
+      glow.addColorStop(0, 'rgba(250, 204, 21, 0.55)');
+      glow.addColorStop(1, 'rgba(250, 204, 21, 0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
+      ctx.arc(b.x, b.y, 26, 0, Math.PI * 2);
       ctx.fill();
 
-      // Leggera rotazione: la moneta non diventa mai troppo sottile
-      ctx.scale(0.88 + 0.12 * Math.cos(elapsedTime * 4 + b.phase), 1);
-
-      // Bordo bianco e contorno scuro: si stacca sia dal cielo sia dalle case
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(0, 0, radius + 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#7c2d12';
-      ctx.beginPath();
-      ctx.arc(0, 0, radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Disco d'oro
-      const gold = ctx.createLinearGradient(-radius, -radius, radius, radius);
-      gold.addColorStop(0, '#fef08a');
-      gold.addColorStop(0.5, '#facc15');
-      gold.addColorStop(1, '#f59e0b');
-      ctx.fillStyle = gold;
-      ctx.beginPath();
-      ctx.arc(0, 0, radius - 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#b45309';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, radius - 7, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Stella centrale
-      ctx.fillStyle = '#9a3412';
-      ctx.beginPath();
-      for (let i = 0; i < 10; i++) {
-        const r = i % 2 === 0 ? 13 : 5.5;
-        const angle = -Math.PI / 2 + i * Math.PI / 5;
-        ctx.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
-      }
-      ctx.closePath();
-      ctx.fill();
+      ctx.font = '32px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.emoji, b.x, b.y);
       ctx.restore();
     }
 
@@ -1736,8 +1635,8 @@
 
       if (gameState !== 'playing') return;
 
-      // Aumento progressivo della velocità (più lento e graduale)
-      gameSpeed = Math.min(maxSpeed, gameSpeed + dt * 4);
+      // Aumento progressivo della velocità
+      gameSpeed = Math.min(maxSpeed, gameSpeed + dt * 11);
 
       // Punti per distanza percorsa
       distanceAccumulator += dt * (gameSpeed * 0.032);
@@ -1856,8 +1755,8 @@
       drawBackground();
 
       if (gameState === 'playing' || gameState === 'gameover') {
-        for (const o of obstacles) drawObstacle(o);
         for (const b of bonuses) drawBonus(b);
+        for (const o of obstacles) drawObstacle(o);
         drawPlayer();
       }
 
@@ -1882,7 +1781,7 @@
       resize();
       updateBestScoreUI();
       updateAvatarPreviews();
-      initNetlifyLeaderboard();
+      initFirebaseAndAuth();
       requestAnimationFrame(gameLoop);
     };
   </script>
